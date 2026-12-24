@@ -228,6 +228,45 @@ def test_a_failed_size_lookup_keeps_the_listing_figure(monkeypatch, tmp_path):
     assert client.books("lib-1")[0].size == 555
 
 
+def test_a_kepub_is_recognised_by_its_file_name(monkeypatch, tmp_path):
+    """Audiobookshelf lists a .kepub.epub as epub; the item's file name tells them apart."""
+    from kobobridge.state import EbookSizeStore
+
+    sizes = EbookSizeStore(str(tmp_path / "sizes.json"))
+    client = Audiobookshelf("http://abs.local", "token", sizes=sizes)
+    listing = {
+        "results": [
+            item("li_kepub", "Spans", fmt="epub", size=1),
+            item("li_plain", "Plain", fmt="epub", size=1),
+        ]
+    }
+    files = {
+        "li_kepub": {"filename": "Spans.kepub.epub", "size": 7_000_000},
+        "li_plain": {"filename": "Plain.epub", "size": 300_000},
+    }
+    asked = []
+
+    def fake_get(path, **kwargs):
+        asked.append(path)
+        if path.startswith("/api/items/"):
+            item_id = path.rsplit("/", 1)[1]
+            return FakeResponse(payload={"media": {"ebookFile": {"metadata": files[item_id]}}})
+        return FakeResponse(payload=listing)
+
+    monkeypatch.setattr(client, "_get", fake_get)
+    books = {book.item_id: book for book in client.books("lib-1")}
+    assert books["li_kepub"].is_kepub and books["li_kepub"].size == 7_000_000
+    assert not books["li_plain"].is_kepub and books["li_plain"].size == 300_000
+    assert not [path for path in asked if path.endswith("/ebook")], "no ranged read needed"
+
+    asked.clear()
+    again = {book.item_id: book for book in client.books("lib-1")}
+    assert again["li_kepub"].is_kepub, "remembered with the size"
+    assert not [path for path in asked if path.startswith("/api/items/")]
+    stamp = sizes._entries["li_kepub"]["stamp"]
+    assert EbookSizeStore(str(tmp_path / "sizes.json")).is_kepub("li_kepub", stamp), "and on disk"
+
+
 def test_a_server_without_ranges_falls_back_to_content_length(monkeypatch, tmp_path):
     from kobobridge.state import EbookSizeStore
 

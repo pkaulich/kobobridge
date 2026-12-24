@@ -7,6 +7,7 @@
 - Writes carry their own stamp, so the bridge never hands the reader its own position back. Audiobook listening on the same item never moves the reader. A failed write is kept and retried on the next sync without failing the reader's request.
 - New settings: `KOBOBRIDGE_SYNC_PROGRESS` (default on; off keeps progress in the bridge only, as before) and `KOBOBRIDGE_MARK_FINISHED` (default on).
 - The sync token carries one more cursor, for reading states taken from Audiobookshelf. Tokens written by earlier versions still read.
+- A `.kepub.epub` file is now offered to the reader as a kepub. Audiobookshelf has no kepub format of its own and lists such a file as `epub`, so the bridge read every kepub as a plain epub. The per book lookup that finds the true ebook size now reads the item itself, which names the file, and remembers both. Size entries cached by earlier versions still read.
 
 ## 0.2.3
 

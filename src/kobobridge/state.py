@@ -188,9 +188,16 @@ class EbookSizeStore:
             return None
         return entry.get("size")
 
-    def remember(self, item_id, stamp, size):
+    def is_kepub(self, item_id, stamp):
+        """Whether the ebook was a kepub at this revision. Entries from before this was kept
+        read as not a kepub."""
         with self._lock:
-            self._entries[item_id] = {"stamp": stamp, "size": int(size)}
+            entry = self._entries.get(item_id)
+        return bool(entry and entry.get("stamp") == stamp and entry.get("kepub"))
+
+    def remember(self, item_id, stamp, size, kepub=False):
+        with self._lock:
+            self._entries[item_id] = {"stamp": stamp, "size": int(size), "kepub": bool(kepub)}
 
     def flush(self):
         if not self.path:

@@ -259,6 +259,8 @@ class Audiobookshelf:
             cached = self.sizes.get(book.item_id, stamp)
             if cached is not None:
                 book.size = cached
+                if self.sizes.is_kepub(book.item_id, stamp):
+                    book.ebook_format = "kepub"
             else:
                 pending.append((book, stamp))
         if not pending:
@@ -266,18 +268,28 @@ class Audiobookshelf:
 
         def fetch(entry):
             book, stamp = entry
+            # The item itself names its ebook file and its size, so one read answers both.
+            # Only when it carries no size does the one byte ranged read still ask.
             try:
-                return book, stamp, self.ebook_size(book.item_id)
+                size, kepub = self.ebook_details(book.item_id)
             except AudiobookshelfError:
-                return book, stamp, None
+                size, kepub = 0, False
+            if not size:
+                try:
+                    size = self.ebook_size(book.item_id)
+                except AudiobookshelfError:
+                    size = None
+            return book, stamp, size, kepub
 
         workers = min(SIZE_LOOKUP_WORKERS, len(pending))
         failed = 0
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            for book, stamp, size in pool.map(fetch, pending):
+            for book, stamp, size, kepub in pool.map(fetch, pending):
+                if kepub:
+                    book.ebook_format = "kepub"
                 if size:
                     book.size = size
-                    self.sizes.remember(book.item_id, stamp, size)
+                    self.sizes.remember(book.item_id, stamp, size, kepub=kepub)
                 else:
                     failed += 1
         self.sizes.flush()
@@ -327,6 +339,22 @@ class Audiobookshelf:
             return int(total)
         length = response.headers.get("Content-Length")
         return int(length) if length and length.isdigit() else 0
+
+    def ebook_details(self, item_id):
+        """The ebook file's size and whether it is a kepub, read from the item itself.
+
+        Audiobookshelf has no kepub format of its own: a ``.kepub.epub`` file is listed with
+        ``ebookFormat`` ``epub``, so only the file name tells the two apart, and the library
+        listing does not carry it. ``/api/items/{id}`` does, in ``media.ebookFile.metadata``.
+        A kepub matters to the device: it is drawn by the reader's own engine, and its
+        positions name the exact span the reader stopped at.
+        """
+        payload = self._get("/api/items/{0}".format(item_id)).json() or {}
+        media = payload.get("media") if isinstance(payload, dict) else None
+        metadata = ((media or {}).get("ebookFile") or {}).get("metadata") or {}
+        name = str(metadata.get("filename") or metadata.get("path") or "").lower()
+        size = metadata.get("size") or 0
+        return int(size or 0), name.endswith(".kepub.epub")
 
     def ebook_stream(self, item_id):
         """The ebook file itself, streamed so a large book never lands in memory."""
