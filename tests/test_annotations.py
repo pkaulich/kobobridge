@@ -1,7 +1,8 @@
 """What the bridge does with highlights and annotations, checked.
 
 The README tells a reader of ebooks that highlights and annotations are not carried. These are
-the two facts that sentence rests on: no annotation address is served or advertised, and the
+the two facts that sentence rests on: the highlight service the device is told about is the
+bridge, which keeps nothing sent to it, and the
 only things kept from what the reader pushes are the reading position, the read status and the
 reading statistics.
 """
@@ -9,16 +10,27 @@ reading statistics.
 from conftest import loads
 
 
-def test_no_annotation_address_is_served_or_advertised(client, kobo_url):
+def test_the_highlight_service_is_the_bridge_and_keeps_nothing(client, kobo_url):
+    """Named as the device's highlight service so the device stops asking the store, which
+    refuses this bridge's token and turns every sync into a failure. Nothing is kept."""
     resources = loads(client.get(kobo_url("/v1/initialization")))["Resources"]
-    named = [
-        name
-        for name, value in resources.items()
-        if "annotation" in name.lower()
-        or (isinstance(value, str) and "annotation" in value.lower())
+    assert resources["reading_services_host"].endswith(kobo_url(""))
+    leaked = [
+        name for name, value in resources.items()
+        if isinstance(value, str) and "readingservices.kobo.com" in value
     ]
-    assert named == [], "the device is told about an address the bridge does not serve"
-    # The per book address a reader of the protocol would look for first.
+    assert leaked == []
+
+    url = kobo_url("/api/v3/content/some-uuid/annotations")
+    assert loads(client.get(url)) == {"annotations": [], "nextPageOffsetToken": None}
+    sent = {"updatedAnnotations": [{"id": "a1", "highlightedText": "a sentence"}],
+            "deletedAnnotationIds": []}
+    assert client.patch(url, json=sent).status_code == 204
+    assert loads(client.get(url))["annotations"] == [], "what was sent is not kept"
+    changed = client.post(kobo_url("/api/v3/content/checkforchanges"),
+                          json=[{"contentId": "some-uuid", "etag": "x"}])
+    assert loads(changed) == []
+    # The per book address on the store host is still not served.
     assert client.get(kobo_url("/v1/library/some-uuid/annotations")).status_code == 404
 
 

@@ -280,6 +280,34 @@ def initialization():
     return jsonify({"Resources": bridge().resources(prefix(), base_url())})
 
 
+# -- reading services ---------------------------------------------------------------------
+# The device's highlight service, announced as this bridge (resources.reading_services_host).
+# Highlights are not carried: every book has none, and what the device sends is dropped.
+# Paths and field names as the device's own library spells them.
+
+
+@bp.route("/api/v3/content/checkforchanges", methods=["POST"])
+def annotations_changed():
+    """Which books have highlights newer than the device's copy: none."""
+    return jsonify([])
+
+
+@bp.route("/api/v3/content/<content_id>/annotations", methods=["GET"])
+def annotations_list(content_id):
+    response = jsonify({"annotations": [], "nextPageOffsetToken": None})
+    response.headers["ETag"] = '"none"'
+    return response
+
+
+@bp.route("/api/v3/content/<content_id>/annotations", methods=["PATCH"])
+def annotations_update(content_id):
+    """Accepted and dropped. Logged by shape, never by content: highlights are the reader's."""
+    payload = request.get_json(silent=True)
+    shape = sorted(payload) if isinstance(payload, dict) else type(payload).__name__
+    get_logger().info("highlights from the device for %s dropped, fields %s", content_id, shape)
+    return Response(status=204)
+
+
 @bp.route("/v1/auth/device", methods=["POST"])
 @bp.route("/v1/auth/refresh", methods=["POST"])
 def auth():
