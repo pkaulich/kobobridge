@@ -10,12 +10,12 @@ from base64 import b64decode, b64encode
 from datetime import datetime, timezone
 
 HEADER = "x-kobo-synctoken"
-VERSION = "1-2-0"
+VERSION = "1-3-0"
 MIN_VERSION = "1-0-0"
 
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
-_FIELDS = ("books_last_created", "books_last_modified")
+_FIELDS = ("books_last_created", "books_last_modified", "reading_state_last_modified")
 # The identifier of the last book sent, which breaks ties between books sharing the modified
 # stamp the cursor sits on. Absent from tokens written before 0.2.1; absent means every book
 # at that stamp was sent, which is what those versions assumed.
@@ -36,10 +36,19 @@ def from_epoch(value):
 class SyncToken:
     """A cursor over the library, carried by the device."""
 
-    def __init__(self, books_last_created=EPOCH, books_last_modified=EPOCH, books_last_id=None):
+    def __init__(
+        self,
+        books_last_created=EPOCH,
+        books_last_modified=EPOCH,
+        books_last_id=None,
+        reading_state_last_modified=EPOCH,
+    ):
         self.books_last_created = books_last_created
         self.books_last_modified = books_last_modified
         self.books_last_id = books_last_id
+        # The newest reading state taken from Audiobookshelf that the device has been given.
+        # Absent from tokens written before 1-3-0, which reads as never.
+        self.reading_state_last_modified = reading_state_last_modified
 
     def is_behind(self, book):
         """True when ``book`` sits after this cursor and has not been sent yet."""
@@ -86,5 +95,5 @@ class SyncToken:
     def __repr__(self):
         return (
             "SyncToken(created={0.books_last_created}, modified={0.books_last_modified}, "
-            "id={0.books_last_id})"
+            "id={0.books_last_id}, reading_state={0.reading_state_last_modified})"
         ).format(self)

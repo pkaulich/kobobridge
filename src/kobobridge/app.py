@@ -19,6 +19,7 @@ from .state import (
     size_cache_path,
 )
 from . import kobo, license
+from .progress import ProgressSync
 
 # How long a library listing is reused before the server is asked again. A sync is a burst of
 # requests, and one listing serves the whole burst.
@@ -64,6 +65,12 @@ class Bridge:
             reading_states
             if reading_states is not None
             else ReadingStateStore(default_path())
+        )
+        self.progress = ProgressSync(
+            self.client,
+            self.reading_states,
+            enabled=config.sync_progress,
+            mark_finished=config.mark_finished,
         )
         self._clock = clock
         self._lock = threading.Lock()

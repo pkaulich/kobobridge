@@ -19,6 +19,7 @@ from .synctoken import EPOCH
 from .synctoken import HEADER as SYNC_HEADER
 from .synctoken import SyncToken
 from .state import utcnow
+from .progress import parse_time
 
 # The device stops asking for more once a sync answer gets long, so answers are cut into
 # batches and the next one is announced with the continue header.
@@ -242,9 +243,14 @@ def book_entitlement(book):
     }
 
 
-def reading_state(book):
-    """What the device last told us about this book, or a clean unread state."""
-    stored = bridge().reading_states.get(book.uuid)
+def reading_state(book, stored=None):
+    """What the device last told us about this book, or a clean unread state.
+
+    With progress sync on, a position read further in Audiobookshelf since the device last
+    reported takes its place; see :class:`kobobridge.progress.ProgressSync`.
+    """
+    if stored is None:
+        stored = bridge().progress.current(book)
     last_modified = stored.get("LastModified") or kobo_time(book.modified)
     response = {
         "EntitlementId": book.uuid,
@@ -362,7 +368,15 @@ def sync():
         get_logger().error("sync failed: %s", error)
         return jsonify({"error": str(error)}), 502
 
+    progress = library.progress
+    if not continuing:
+        # One fresh read of every position per sync, and a second chance for any position
+        # that could not be written last time.
+        progress.remote(force=True)
+        progress.retry_pending(books)
+
     batch, new_token, more = select_for_sync(books, token)
+    new_token.reading_state_last_modified = token.reading_state_last_modified
     results = []
     for book in batch:
         entitlement = {
@@ -373,19 +387,69 @@ def sync():
         key = "NewEntitlement" if is_new(book, token) else "ChangedEntitlement"
         results.append({key: entitlement})
 
+    moved = 0
+    if not more:
+        changed, newest = changed_reading_states(
+            books, {book.uuid for book in batch}, token.reading_state_last_modified
+        )
+        results.extend(changed)
+        moved = len(changed)
+        new_token.reading_state_last_modified = newest
+
     library.sync_unfinished = more
     headers = {SYNC_HEADER: new_token.to_header_value()}
     if more:
         headers["x-kobo-sync"] = "continue"
     get_logger().info(
-        "sync: %s of %s books sent, %s",
-        len(results),
+        "sync: %s of %s books sent, %s positions from Audiobookshelf, %s",
+        len(results) - moved,
         len(books),
+        moved,
         "more to come" if more else "device is up to date",
     )
     response = jsonify(results)
     response.headers.extend(headers)
     return response
+
+
+def position_moved(before, after):
+    """Whether the reader's position or finished status differs between two reading states."""
+
+    def key(entry):
+        bookmark = (entry or {}).get("CurrentBookmark") or {}
+        location = bookmark.get("Location") or {}
+        status = ((entry or {}).get("StatusInfo") or {}).get("Status")
+        return (
+            bookmark.get("ProgressPercent"),
+            location.get("Source"),
+            location.get("Value"),
+            status == "Finished",
+        )
+
+    return key(before) != key(after)
+
+
+def changed_reading_states(books, sent, since):
+    """Positions taken from Audiobookshelf that the device has not been given yet.
+
+    A book that is itself in this answer carries its reading state already, so it is not
+    repeated; its position still moves the cursor. Positions the device reported itself are
+    never sent back to it.
+    """
+    found = []
+    newest = since
+    for book in books:
+        entry = bridge().progress.current(book)
+        if entry.get("Origin") != "abs":
+            continue
+        moment = parse_time(entry.get("LastModified"))
+        if moment <= since:
+            continue
+        newest = max(newest, moment)
+        if book.uuid in sent:
+            continue
+        found.append({"ChangedReadingState": {"ReadingState": reading_state(book, entry)}})
+    return found, newest
 
 
 @bp.route("/v1/library/<book_uuid>/metadata")
@@ -413,7 +477,12 @@ def state(book_uuid):
     payload = request.get_json(silent=True) or {}
     incoming = (payload.get("ReadingStates") or [{}])[0]
     now = kobo_time(utcnow())
-    entry = {"LastModified": now}
+    # Built on what is already known, so a push that carries only the statistics keeps the
+    # bookmark, and the bridge's record of what Audiobookshelf holds survives.
+    previous = bridge().reading_states.get(book_uuid)
+    entry = dict(previous)
+    entry["LastModified"] = now
+    entry["Origin"] = "kobo"
     outcome = {"EntitlementId": book_uuid}
     for field, result in (
         ("CurrentBookmark", "CurrentBookmarkResult"),
@@ -427,6 +496,12 @@ def state(book_uuid):
             entry[field] = value
             outcome[result] = {"Result": "Success"}
     bridge().reading_states.put(book_uuid, entry)
+    # Written through to Audiobookshelf, but only when the reader actually moved. A push of
+    # statistics alone, or the reader confirming a position it was just given, must not
+    # stamp an old position as new over one read further elsewhere. A failure is retried on
+    # the next sync and does not fail this request: the position is safe in the bridge.
+    if position_moved(previous, entry):
+        bridge().progress.push(book, entry)
     return jsonify({"RequestResult": "Success", "UpdateResults": [outcome]})
 
 

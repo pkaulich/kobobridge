@@ -10,14 +10,68 @@ from kobobridge.abs import Audiobookshelf, AudiobookshelfError, Book, item_uuid
 from conftest import FakeResponse, item
 
 
-def test_the_client_only_ever_reads():
+def test_one_door_reads_and_one_door_writes_progress():
     """The promise the README makes, checked against the source rather than trusted."""
     source = pathlib.Path(abs_module.__file__).read_text(encoding="utf-8")
-    for verb in ("post", "put", "patch", "delete"):
+    for verb in ("post", "put", "delete"):
         assert not re.search(r"\.{0}\s*\(".format(verb), source), (
             "abs.py must contain no {0} call".format(verb.upper())
         )
-    assert source.count("self.session.get(") == 1, "one outbound door, not several"
+    assert source.count("self.session.get(") == 1, "one door for reading, not several"
+    assert source.count("self.session.patch(") == 1, "one door for writing, not several"
+
+
+class RecordingSession:
+    def __init__(self, payload=None):
+        self.headers = {}
+        self.patched = []
+        self.payload = payload
+
+    def patch(self, url, json=None, **kwargs):
+        self.patched.append((url, json))
+        return FakeResponse()
+
+    def get(self, url, **kwargs):
+        return FakeResponse(payload=self.payload)
+
+
+def test_the_only_write_is_reading_progress():
+    session = RecordingSession()
+    client = Audiobookshelf("http://abs.local:13378", "abs-token", session=session)
+    with pytest.raises(ValueError):
+        client._patch("/api/items/li_one/media", {"title": "renamed"})
+    assert session.patched == []
+
+
+def test_a_book_is_never_marked_unfinished():
+    """Audiobookshelf answers "not finished" by setting the audiobook position to zero."""
+    session = RecordingSession()
+    client = Audiobookshelf("http://abs.local:13378", "abs-token", session=session)
+    with pytest.raises(ValueError):
+        client._patch("/api/me/progress/li_one", {"isFinished": False})
+    client.update_ebook_progress(
+        "li_one",
+        {"isFinished": False, "ebookProgress": 0.5, "currentTime": 12, "title": "x"},
+    )
+    assert session.patched == [
+        ("http://abs.local:13378/api/me/progress/li_one", {"ebookProgress": 0.5})
+    ]
+
+
+def test_progress_is_read_once_and_keyed_by_item():
+    session = RecordingSession(
+        payload={
+            "mediaProgress": [
+                {"libraryItemId": "li_one", "ebookProgress": 0.3, "episodeId": None},
+                {"libraryItemId": "li_pod", "episodeId": "ep_1", "progress": 0.9},
+                {"episodeId": None},
+            ]
+        }
+    )
+    client = Audiobookshelf("http://abs.local:13378", "abs-token", session=session)
+    found = client.media_progress()
+    assert list(found) == ["li_one"]
+    assert found["li_one"]["ebookProgress"] == 0.3
 
 
 def test_identifiers_are_stable_and_distinct():

@@ -51,3 +51,19 @@ def test_header_value_survives_missing_padding():
     stripped = written.to_header_value().rstrip("=")
     read = SyncToken.from_headers({HEADER: stripped})
     assert read.books_last_modified == datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+
+def test_the_reading_state_cursor_survives_the_round_trip():
+    moment = datetime(2026, 12, 24, 20, 0, tzinfo=timezone.utc)
+    written = SyncToken(reading_state_last_modified=moment)
+    read = SyncToken.from_headers({HEADER: written.to_header_value()})
+    assert read.reading_state_last_modified == moment
+
+
+def test_a_token_from_before_progress_sync_reads_as_never():
+    import json
+    from base64 import b64encode
+
+    old = {"version": "1-2-0", "data": {"books_last_created": 1000.0, "books_last_modified": 2000.0}}
+    raw = b64encode(json.dumps(old).encode()).decode()
+    assert SyncToken.from_headers({HEADER: raw}).reading_state_last_modified == EPOCH

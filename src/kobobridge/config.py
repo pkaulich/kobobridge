@@ -27,6 +27,10 @@ class Config:
     timeout: float = 30.0
     collection_id: Optional[str] = None
     license_key: Optional[str] = None
+    # Carry reading progress into Audiobookshelf and back. Off keeps it in the bridge only.
+    sync_progress: bool = True
+    # Mark a book finished in Audiobookshelf when the eReader says it is finished.
+    mark_finished: bool = True
 
     def __post_init__(self):
         self.abs_url = self.abs_url.rstrip("/")
@@ -64,4 +68,18 @@ class Config:
             timeout=float(env.get("KOBOBRIDGE_TIMEOUT", "30")),
             collection_id=(env.get("KOBOBRIDGE_COLLECTION_ID", "").strip() or None),
             license_key=(env.get("KOBOBRIDGE_LICENSE_KEY", "").strip() or None),
+            sync_progress=_switch(env.get("KOBOBRIDGE_SYNC_PROGRESS"), default=True),
+            mark_finished=_switch(env.get("KOBOBRIDGE_MARK_FINISHED"), default=True),
         )
+
+
+def _switch(value, default):
+    """``on``/``off`` style settings. Anything unrecognised is refused rather than guessed."""
+    if value is None or not str(value).strip():
+        return default
+    text = str(value).strip().lower()
+    if text in ("1", "true", "yes", "on"):
+        return True
+    if text in ("0", "false", "no", "off"):
+        return False
+    raise ConfigError("expected on or off, got {0!r}".format(value))

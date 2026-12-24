@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0 (fork: pkaulich/kobobridge)
+
+- Reading progress now travels both ways between the reader and Audiobookshelf. A position the reader pushes is written to Audiobookshelf as `ebookProgress` and an `ebookLocation` EPUB CFI, the format Audiobookshelf's own reader resumes from; for a kepub the CFI ends on the span the reader stopped at. A book the reader marks finished is marked finished there too. A position reached in Audiobookshelf's reader reaches the reader on its next sync, as a changed reading state, when it is newer than the reader's own.
+- The bridge now writes to Audiobookshelf, through exactly one door: `PATCH /api/me/progress/<item>`, with ebook location, ebook progress, `isFinished` only ever true, and a `lastUpdate` stamp. "Not finished" is refused outright, because Audiobookshelf answers it by resetting the audiobook position. Tests assert both doors and what may pass through the write door.
+- Writes carry their own stamp, so the bridge never hands the reader its own position back. Audiobook listening on the same item never moves the reader. A failed write is kept and retried on the next sync without failing the reader's request.
+- New settings: `KOBOBRIDGE_SYNC_PROGRESS` (default on; off keeps progress in the bridge only, as before) and `KOBOBRIDGE_MARK_FINISHED` (default on).
+- The sync token carries one more cursor, for reading states taken from Audiobookshelf. Tokens written by earlier versions still read.
+
 ## 0.2.3
 
 - A book whose files are missing from disk is no longer offered to the reader. Audiobookshelf keeps such an item in the library listing and marks it `isMissing`; the bridge went on offering it, so a reader could list a book it cannot download. Items marked `isMissing` are now skipped when a library is listed. A book already on a reader stays there: the bridge never tells a reader to remove a book.

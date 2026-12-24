@@ -1,8 +1,11 @@
-"""A read only client for the Audiobookshelf API.
+"""A client for the Audiobookshelf API that reads the library and writes reading progress.
 
-Every call in this module is a GET. The bridge never writes to your library: no metadata
-update, no progress push, no deletion. :meth:`Audiobookshelf._get` is the single door to Audiobookshelf, and
-a test asserts that no other HTTP verb appears in this file.
+Every call that reads goes through :meth:`Audiobookshelf._get`. The one write is your own
+ebook reading progress, through :meth:`Audiobookshelf._patch` to ``/api/me/progress``: where
+you are in the book and, once you finish it, that it is finished. Nothing else is ever
+written: no metadata, no files, no deletion, and never "not finished", because Audiobookshelf
+answers that by resetting the audiobook position of the same item to zero. Tests assert both
+doors and what may pass through the second one.
 """
 
 import re
@@ -18,7 +21,7 @@ import requests
 from .logs import get_logger
 
 # Formats the eReader reads natively. Anything else in the library is skipped rather than
-# converted, because converting would mean writing somewhere.
+# converted.
 EBOOK_FORMATS = ("epub", "kepub")
 
 # Parallelism for the one-off size lookups. Enough to keep a first sync brief without
@@ -163,6 +166,31 @@ class Audiobookshelf:
             raise AudiobookshelfError("cannot reach {0}: {1}".format(url, error))
         logger.debug(
             "GET %s -> %s in %.0f ms", path, response.status_code,
+            (time.monotonic() - started) * 1000.0,
+        )
+        if response.status_code >= 400:
+            raise AudiobookshelfError(
+                "{0} answered {1} for {2}".format(self.base_url, response.status_code, path),
+                status=response.status_code,
+            )
+        return response
+
+    def _patch(self, path, payload):
+        """The only write to Audiobookshelf: reading progress, and nothing else."""
+        if not path.startswith("/api/me/progress/"):
+            raise ValueError("the bridge only writes reading progress")
+        if payload.get("isFinished") is False:
+            raise ValueError("never mark a book unfinished: it resets the audiobook position")
+        url = "{0}{1}".format(self.base_url, path)
+        logger = get_logger()
+        started = time.monotonic()
+        try:
+            response = self.session.patch(url, json=payload, timeout=self.timeout)
+        except requests.RequestException as error:
+            logger.error("cannot reach %s: %s", url, error)
+            raise AudiobookshelfError("cannot reach {0}: {1}".format(url, error))
+        logger.debug(
+            "PATCH %s -> %s in %.0f ms", path, response.status_code,
             (time.monotonic() - started) * 1000.0,
         )
         if response.status_code >= 400:
@@ -325,3 +353,43 @@ class Audiobookshelf:
         if width:
             params["width"] = width
         return self._get("/api/items/{0}/cover".format(item_id), params=params, stream=True)
+
+    # -- reading progress ---------------------------------------------------------------------
+
+    def media_progress(self):
+        """Every progress entry of the token's user, keyed by library item id.
+
+        One request for the whole library: ``/api/me/progress`` answers with the list the
+        web player keeps. Podcast episodes carry an ``episodeId`` and are left out.
+        """
+        payload = self._get("/api/me/progress").json() or {}
+        found = {}
+        for entry in payload.get("mediaProgress") or []:
+            if entry.get("episodeId") or not entry.get("libraryItemId"):
+                continue
+            found[str(entry["libraryItemId"])] = entry
+        return found
+
+    def update_ebook_progress(self, item_id, payload):
+        """Write ebook progress for one item: ``ebookLocation``, ``ebookProgress``,
+        ``isFinished`` (only ever true) and ``lastUpdate``. Anything else is dropped."""
+        allowed = {"ebookLocation", "ebookProgress", "isFinished", "lastUpdate"}
+        body = {key: value for key, value in payload.items() if key in allowed}
+        if body.get("isFinished") is not True:
+            body.pop("isFinished", None)
+        return self._patch("/api/me/progress/{0}".format(item_id), body)
+
+    def ebook_bytes(self, item_id, limit):
+        """The whole ebook in memory, for reading its structure. Refuses past ``limit`` bytes."""
+        response = self._get("/api/items/{0}/ebook".format(item_id), stream=True)
+        chunks = []
+        size = 0
+        for chunk in response.iter_content(chunk_size=65536):
+            size += len(chunk)
+            if size > limit:
+                response.close()
+                raise AudiobookshelfError(
+                    "ebook {0} is larger than {1} bytes, not read".format(item_id, limit)
+                )
+            chunks.append(chunk)
+        return b"".join(chunks)

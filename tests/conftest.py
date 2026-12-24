@@ -1,5 +1,6 @@
 import io
 import json
+import zipfile
 
 import pytest
 
@@ -33,6 +34,55 @@ def item(item_id, title, added=1_600_000_000_000, updated=1_600_000_000_000, fmt
     }
 
 
+def make_epub(chapters=3, paragraphs=4, kepub=False, opf_dir="OEBPS"):
+    """A small, valid EPUB written on the spot. Every paragraph has an id; in a kepub each
+    paragraph's sentence is wrapped in a kobo span, numbered per chapter file."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("mimetype", "application/epub+zip")
+        archive.writestr(
+            "META-INF/container.xml",
+            '<?xml version="1.0"?><container version="1.0" '
+            'xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles>'
+            '<rootfile full-path="{0}/content.opf" '
+            'media-type="application/oebps-package+xml"/></rootfiles></container>'.format(opf_dir),
+        )
+        manifest, spine = [], []
+        for number in range(1, chapters + 1):
+            manifest.append(
+                '<item id="ch{0}" href="text/ch{0}.xhtml" '
+                'media-type="application/xhtml+xml"/>'.format(number)
+            )
+            spine.append('<itemref idref="ch{0}"/>'.format(number))
+            body = []
+            for paragraph in range(1, paragraphs + 1):
+                sentence = "Chapter {0}, paragraph {1}, says something plain.".format(
+                    number, paragraph
+                )
+                if kepub:
+                    sentence = '<span class="koboSpan" id="kobo.{0}.1">{1}</span>'.format(
+                        paragraph, sentence
+                    )
+                body.append('<p id="c{0}p{1}">{2}</p>'.format(number, paragraph, sentence))
+            archive.writestr(
+                "{0}/text/ch{1}.xhtml".format(opf_dir, number),
+                '<?xml version="1.0" encoding="utf-8"?><!DOCTYPE html>'
+                '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Chapter {0}</title>'
+                '</head><body><section id="sec{0}"><h1>Chapter {0}</h1>{1}</section>'
+                "</body></html>".format(number, "".join(body)),
+            )
+        archive.writestr(
+            "{0}/content.opf".format(opf_dir),
+            '<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" '
+            'unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            '<dc:identifier id="id">x</dc:identifier><dc:title>T</dc:title></metadata>'
+            "<manifest>{0}</manifest><spine>{1}</spine></package>".format(
+                "".join(manifest), "".join(spine)
+            ),
+        )
+    return buffer.getvalue()
+
+
 class FakeResponse:
     def __init__(self, payload=None, body=b"", headers=None, status=200):
         self._payload = payload
@@ -63,6 +113,14 @@ class FakeAudiobookshelf:
         self.fail_with = None
         # Set on its own to make the cover call fail while the listing keeps working.
         self.cover_fails_with = None
+        # Reading progress, kept apart from ``calls`` so the listing tests keep counting
+        # exactly what they were written to count.
+        self.progress = {}
+        self.progress_reads = 0
+        self.progress_writes = []
+        self.progress_fails_with = None
+        self.ebooks = {}
+        self.ebook_reads = []
 
     # The real client exposes exactly these, and all of them are reads.
     def ping(self):
@@ -102,6 +160,29 @@ class FakeAudiobookshelf:
             body=b"PK\x03\x04 pretend epub",
             headers={"Content-Type": "application/epub+zip", "Content-Length": "20"},
         )
+
+    def media_progress(self):
+        self.progress_reads += 1
+        if self.progress_fails_with:
+            raise self.progress_fails_with
+        return {key: dict(value) for key, value in self.progress.items()}
+
+    def update_ebook_progress(self, item_id, payload):
+        if self.progress_fails_with:
+            raise self.progress_fails_with
+        self.progress_writes.append((item_id, dict(payload)))
+        entry = dict(self.progress.get(item_id) or {"libraryItemId": item_id})
+        entry.update(payload)
+        self.progress[item_id] = entry
+        return FakeResponse()
+
+    def ebook_bytes(self, item_id, limit):
+        from kobobridge.abs import AudiobookshelfError
+
+        self.ebook_reads.append(item_id)
+        if item_id not in self.ebooks:
+            raise AudiobookshelfError("no ebook for {0}".format(item_id), status=404)
+        return self.ebooks[item_id]
 
     def cover_stream(self, item_id, width=None):
         self.calls.append(("cover_stream", item_id, width))

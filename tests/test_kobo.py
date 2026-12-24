@@ -536,13 +536,14 @@ def test_progress_pushed_by_the_device_comes_back_on_the_next_read(client, kobo_
     assert body[0]["StatusInfo"]["Status"] == "Reading"
 
 
-def test_progress_is_never_pushed_into_the_library(client, kobo_url, upstream):
-    """The library is read only. Nothing the device sends may travel upstream."""
+def test_only_reading_progress_travels_upstream(client, kobo_url, upstream):
+    """What the device pushes reaches Audiobookshelf as reading progress, and nothing else."""
     client.put(
         kobo_url("/v1/library/{0}/state".format(item_uuid("li_one"))),
         json={"ReadingStates": [{"CurrentBookmark": {"ProgressPercent": 42}}]},
     )
     assert all(call[0] in ("all_books", "ping") for call in upstream.calls)
+    assert [item_id for item_id, _ in upstream.progress_writes] == ["li_one"]
 
 
 # ---------------------------------------------------------------------------
