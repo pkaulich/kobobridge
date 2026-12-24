@@ -120,9 +120,9 @@ def build_resources(bridge_prefix, bridge_root):
     for name, path in IMAGE_TEMPLATES.items():
         resources[name] = bridge_prefix + path
     resources["image_host"] = bridge_root
-    # Highlights sync through a host of their own. Left out, the device keeps the store's
-    # address from its last contact, asks the store with this bridge's token after every
-    # download, is refused, and reports the whole sync as failed. Named here, it asks the
-    # bridge, which answers that there are none; see kobo.annotations_*.
-    resources["reading_services_host"] = bridge_prefix
+    # Highlights and notebooks sync through a host of their own. Left out, the device keeps
+    # the store's address from its last contact, asks the store with this bridge's token
+    # after every download, is refused, and reports the whole sync as failed. The device uses
+    # only the scheme and host of this address, so it is the root; see kobo.reading.
+    resources["reading_services_host"] = bridge_root
     return resources

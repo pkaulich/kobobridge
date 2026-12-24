@@ -14,22 +14,27 @@ def test_the_highlight_service_is_the_bridge_and_keeps_nothing(client, kobo_url)
     """Named as the device's highlight service so the device stops asking the store, which
     refuses this bridge's token and turns every sync into a failure. Nothing is kept."""
     resources = loads(client.get(kobo_url("/v1/initialization")))["Resources"]
-    assert resources["reading_services_host"].endswith(kobo_url(""))
+    # The device keeps only scheme and host of this address, so the services live at the root.
+    assert resources["reading_services_host"] == resources["image_host"], "the bridge root"
+    assert "/kobo/" not in resources["reading_services_host"]
     leaked = [
         name for name, value in resources.items()
         if isinstance(value, str) and "readingservices.kobo.com" in value
     ]
     assert leaked == []
 
-    url = kobo_url("/api/v3/content/some-uuid/annotations")
+    url = "/api/v3/content/some-uuid/annotations"
     assert loads(client.get(url)) == {"annotations": [], "nextPageOffsetToken": None}
     sent = {"updatedAnnotations": [{"id": "a1", "highlightedText": "a sentence"}],
             "deletedAnnotationIds": []}
     assert client.patch(url, json=sent).status_code == 204
     assert loads(client.get(url))["annotations"] == [], "what was sent is not kept"
-    changed = client.post(kobo_url("/api/v3/content/checkforchanges"),
+    changed = client.post("/api/v3/content/checkforchanges",
                           json=[{"contentId": "some-uuid", "etag": "x"}])
     assert loads(changed) == []
+    # The notebook backup lists nothing and accepts nothing.
+    assert loads(client.get("/api/UserStorage/Metadata")) == []
+    assert client.put("/api/UserStorage/Metadata/nb1", json={"Name": "x"}).status_code in (404, 405)
     # The per book address on the store host is still not served.
     assert client.get(kobo_url("/v1/library/some-uuid/annotations")).status_code == 404
 

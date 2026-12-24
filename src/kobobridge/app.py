@@ -157,6 +157,7 @@ def create_app(config=None, client=None, reading_states=None, unlock=license.unl
         config, client=client, reading_states=reading_states, unlock=unlock
     )
     app.register_blueprint(kobo.bp)
+    app.register_blueprint(kobo.reading)
 
     @app.get("/health")
     def health():

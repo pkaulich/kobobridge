@@ -30,6 +30,11 @@ DEFAULT_CATEGORY = "00000000-0000-0000-0000-000000000001"
 
 bp = Blueprint("kobo", __name__, url_prefix="/kobo/<device_token>")
 
+# The device's highlight and notebook services. It is told their host in
+# ``reading_services_host`` but keeps only the scheme and host of that address, so these
+# live at the root, without the device token. They hold nothing: every answer is empty.
+reading = Blueprint("reading", __name__)
+
 
 def kobo_time(moment):
     """The timestamp shape the device parses."""
@@ -278,34 +283,6 @@ def reading_state(book, stored=None):
 def initialization():
     """Hand the device a resource table that points back at this bridge."""
     return jsonify({"Resources": bridge().resources(prefix(), base_url())})
-
-
-# -- reading services ---------------------------------------------------------------------
-# The device's highlight service, announced as this bridge (resources.reading_services_host).
-# Highlights are not carried: every book has none, and what the device sends is dropped.
-# Paths and field names as the device's own library spells them.
-
-
-@bp.route("/api/v3/content/checkforchanges", methods=["POST"])
-def annotations_changed():
-    """Which books have highlights newer than the device's copy: none."""
-    return jsonify([])
-
-
-@bp.route("/api/v3/content/<content_id>/annotations", methods=["GET"])
-def annotations_list(content_id):
-    response = jsonify({"annotations": [], "nextPageOffsetToken": None})
-    response.headers["ETag"] = '"none"'
-    return response
-
-
-@bp.route("/api/v3/content/<content_id>/annotations", methods=["PATCH"])
-def annotations_update(content_id):
-    """Accepted and dropped. Logged by shape, never by content: highlights are the reader's."""
-    payload = request.get_json(silent=True)
-    shape = sorted(payload) if isinstance(payload, dict) else type(payload).__name__
-    get_logger().info("highlights from the device for %s dropped, fields %s", content_id, shape)
-    return Response(status=204)
 
 
 @bp.route("/v1/auth/device", methods=["POST"])
@@ -653,3 +630,39 @@ def entitlements(ids):
 @bp.route("/", methods=["GET"])
 def root():
     return jsonify({"Resources": {}})
+
+
+# -- reading services ---------------------------------------------------------------------
+# Announced as this bridge (resources.reading_services_host). Left at the store's address,
+# the device asks the store with this bridge's token after every download, is refused, and
+# reports the whole sync as failed. Paths and field names as the device's own library spells
+# them. Highlights are not carried: every book has none, and what the device sends is dropped.
+
+
+@reading.route("/api/v3/content/checkforchanges", methods=["POST"])
+def annotations_changed():
+    """Which books have highlights newer than the device's copy: none."""
+    return jsonify([])
+
+
+@reading.route("/api/v3/content/<content_id>/annotations", methods=["GET"])
+def annotations_list(content_id):
+    response = jsonify({"annotations": [], "nextPageOffsetToken": None})
+    response.headers["ETag"] = '"none"'
+    return response
+
+
+@reading.route("/api/v3/content/<content_id>/annotations", methods=["PATCH"])
+def annotations_update(content_id):
+    """Accepted and dropped. Logged by shape, never by content: highlights are the reader's."""
+    payload = request.get_json(silent=True)
+    shape = sorted(payload) if isinstance(payload, dict) else type(payload).__name__
+    get_logger().info("highlights from the device for %s dropped, fields %s", content_id, shape)
+    return Response(status=204)
+
+
+@reading.route("/api/UserStorage/Metadata", methods=["GET"])
+def notebooks_list():
+    """The notebook backup list: empty. Uploads are deliberately not accepted, so the device
+    never believes a notebook is backed up when it is not."""
+    return jsonify([])
